@@ -1,2 +1,214 @@
 # opendal-java-nio
-Community-maintained unofficial JDK NIO.2 FileSystemProvider for Apache OpenDAL™
+
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+
+Community-maintained **unofficial** JDK NIO.2 `FileSystemProvider` for [Apache OpenDAL™](https://opendal.apache.org/).
+
+> **Disclaimer:** This project is an independent, community-maintained integration under `opendal-contrib`. It is **not** an official Apache Software Foundation (ASF) release or endorsed by the Apache OpenDAL PMC. Apache OpenDAL, OpenDAL, and Apache are either registered trademarks or trademarks of the Apache Software Foundation.
+
+## Overview
+
+`opendal-java-nio` bridges standard `java.nio.file` APIs (`Files`, `Path`, `FileSystems`, `SeekableByteChannel`, `DirectoryStream`) onto any storage backend supported by Apache OpenDAL™ (S3, GCS, Azure Blob, local filesystem, in-memory, SFTP, WebDAV, and more) using a single pure-Java NIO.2 provider.
+
+- **Java 17 baseline**, zero runtime dependencies beyond the lightweight `org.apache.opendal:opendal:0.51.0` Java API JAR.
+- **No forced fat native JAR**: downstream applications select only the OpenDAL platform native classifier they need (instead of pulling the ~200 MB `all` classifier transitively).
+- **Random-access read-only `SeekableByteChannel`**: backed by OpenDAL's reusable `OperatorReader`, making indexed binary formats (Parquet, ZIP, ORC, custom indices) work directly over object storage.
+- **Sequential streaming writes**: `newOutputStream` and write-only `newByteChannel` stream directly through `OperatorOutputStream`, explicitly rejecting unsupported random-access write combinations.
+- **Standard NIO exception mapping**: translates `OpenDALException.Code` into `NoSuchFileException`, `FileAlreadyExistsException`, `AccessDeniedException`, `DirectoryNotEmptyException`, `NotDirectoryException`, and `IOException`.
+- **Auto-discovered via `ServiceLoader`**: registered under the `opendal` URI scheme via `META-INF/services/java.nio.file.spi.FileSystemProvider`.
+
+## Installation
+
+Planned Maven coordinates: `io.github.opendal-contrib:opendal-java-nio` (currently `0.1.0-SNAPSHOT`; not yet published to Maven Central).
+
+`opendal-java-nio` depends only on the platform-independent `org.apache.opendal:opendal` API JAR. Add the matching OpenDAL native classifier for your target platform(s):
+
+### Maven (recommended: platform-specific native JAR)
+
+```xml
+<build>
+  <extensions>
+    <extension>
+      <groupId>kr.motd.maven</groupId>
+      <artifactId>os-maven-plugin</artifactId>
+      <version>1.7.1</version>
+    </extension>
+  </extensions>
+</build>
+
+<dependencies>
+  <dependency>
+    <groupId>io.github.opendal-contrib</groupId>
+    <artifactId>opendal-java-nio</artifactId>
+    <version>0.1.0-SNAPSHOT</version>
+  </dependency>
+
+  <!-- Native JNI library for the current OS/architecture -->
+  <dependency>
+    <groupId>org.apache.opendal</groupId>
+    <artifactId>opendal</artifactId>
+    <version>0.51.0</version>
+    <classifier>${os.detected.classifier}</classifier>
+    <scope>runtime</scope>
+  </dependency>
+</dependencies>
+```
+
+### Gradle
+
+```groovy
+plugins {
+    id "com.google.osdetector" version "1.7.3"
+}
+
+dependencies {
+    implementation "io.github.opendal-contrib:opendal-java-nio:0.1.0-SNAPSHOT"
+    runtimeOnly "org.apache.opendal:opendal:0.51.0:${osdetector.classifier}"
+}
+```
+
+On musl-based Linux distributions (such as Alpine), use `linux-x86_64-musl` or `linux-aarch_64-musl` instead of the detected glibc classifier. If you explicitly need a single cross-platform runtime bundle and accept the ~200 MB download size, you may substitute `<classifier>all</classifier>`.
+
+## Quick Start
+
+### In-memory backend
+
+```java
+import java.net.URI;
+import java.nio.file.FileSystem;
+import java.nio.file.FileSystems;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Map;
+
+URI uri = URI.create("opendal://memory/");
+try (FileSystem fs = FileSystems.newFileSystem(uri, Map.of())) {
+    Path file = fs.getPath("/greetings/hello.txt");
+    Files.writeString(file, "Hello from OpenDAL NIO!");
+    System.out.println(Files.readString(file));
+}
+```
+
+### S3 (keeping credentials out of URIs)
+
+```java
+URI uri = URI.create("opendal://s3?bucket=my-bucket&region=us-east-1");
+Map<String, Object> env = Map.of(
+        "access_key_id", System.getenv("AWS_ACCESS_KEY_ID"),
+        "secret_access_key", System.getenv("AWS_SECRET_ACCESS_KEY"));
+
+try (FileSystem fs = FileSystems.newFileSystem(uri, env)) {
+    Path data = fs.getPath("/warehouse/part-000.parquet");
+    try (var channel = Files.newByteChannel(data)) {
+        // Random-access reads via SeekableByteChannel
+        channel.position(Math.max(0, channel.size() - 8));
+        // ...
+    }
+}
+```
+
+### Local filesystem (`fs`) backend
+
+```java
+URI uri = URI.create("opendal://fs?root=/tmp/opendal-demo");
+try (FileSystem fs = FileSystems.newFileSystem(uri, Map.of())) {
+    Files.createDirectories(fs.getPath("/a/b"));
+    Files.writeString(fs.getPath("/a/b/note.txt"), "stored via opendal fs");
+}
+```
+
+### Wrapping a pre-configured `Operator`
+
+If you already built an `Operator` with custom OpenDAL layers (such as `RetryLayer`, `TimeoutLayer`, or `LoggingLayer`), pass it via `OpenDALFileSystemProvider.ENV_OPERATOR`. The provider duplicates the native handle (`Operator#duplicate()`) so closing the `FileSystem` does not dispose your original `Operator`:
+
+```java
+import io.github.opendalcontrib.nio.OpenDALFileSystemProvider;
+import org.apache.opendal.Operator;
+
+try (Operator op = Operator.of("memory", Map.of());
+     FileSystem fs = FileSystems.newFileSystem(
+             URI.create("opendal://custom@memory/"),
+             Map.of(OpenDALFileSystemProvider.ENV_OPERATOR, op))) {
+    Files.writeString(fs.getPath("/hello.txt"), "layered");
+}
+```
+
+## URI Format & Lifecycle
+
+```text
+opendal://[alias@]<service>[/path][?key=value&...]
+```
+
+- **`<service>`**: OpenDAL service scheme (e.g. `s3`, `gcs`, `azblob`, `fs`, `memory`, `sftp`, `gcs_grpc`). Case-insensitive; normalized to lowercase. Ports (`host:port`) and `#fragments` are rejected; pass endpoints via query or `env` (`endpoint=...`).
+- **`alias@` (optional)**: Disambiguates multiple independent `FileSystem` instances that share the same service and URI query parameters (e.g. `opendal://primary@memory/` and `opendal://secondary@memory/`).
+- **Query + `env` merging**:
+  - URI query parameters supply base OpenDAL configuration properties (RFC 3986 percent-decoded in UTF-8; `+` is preserved literally).
+  - Entries in the `env` map passed to `FileSystems.newFileSystem(uri, env)` **override** matching query keys.
+  - Only the URI query parameters participate in `FileSystem` cache identity (canonicalized by sorted key) and `Path.toUri()`, so credentials supplied via `env` are never leaked into serialized `Path` URIs.
+- **Caching & closing**:
+  - `FileSystems.newFileSystem(uri, env)` requires an empty or `/` path and throws `FileSystemAlreadyExistsException` if an open instance already exists for that key.
+  - `FileSystems.getFileSystem(uri)` and `Path.of(uri)` look up an open instance and throw `FileSystemNotFoundException` if none is open.
+  - `FileSystem.close()` is idempotent, removes the instance from the provider cache, closes all open streams, channels, and directory streams created from it, and disposes the underlying native `Operator`.
+
+## Support Matrix
+
+| Capability / API | Status | Notes |
+| --- | --- | --- |
+| `Files.newInputStream`, `Files.readAllBytes`, `Files.readString` | Supported | Streaming reads via `OperatorInputStream`. |
+| `Files.newOutputStream`, `Files.write`, `Files.writeString` | Supported | Streaming writes via `OperatorOutputStream`. Supports `CREATE`, `CREATE_NEW`, `TRUNCATE_EXISTING`, `WRITE`; creating nested keys does not require pre-creating parent directories. Overwriting an existing file without `TRUNCATE_EXISTING` or `APPEND` throws `UnsupportedOperationException` to prevent silent data truncation. |
+| `StandardOpenOption.APPEND` | Backend-dependent | Supported when `Capability.writeCanAppend` is `true` (e.g. `fs`); throws `UnsupportedOperationException` otherwise (e.g. `memory`). |
+| `Files.newByteChannel` (read-only) | Supported | Random-access `SeekableByteChannel` backed by reusable `OperatorReader` (supports arbitrary seeks, including beyond EOF). |
+| `Files.newByteChannel` (write-only) | Supported (sequential) | Streams sequentially; seeking to a different position or calling `truncate` throws `UnsupportedOperationException`. |
+| `Files.newByteChannel` (`READ` + `WRITE`/`APPEND`) | Unsupported | `READ` + `WRITE` throws `UnsupportedOperationException`; `READ` + `APPEND` throws `IllegalArgumentException` per JDK spec. |
+| `BasicFileAttributes` / `BasicFileAttributeView` / `OpenDALFileAttributes` | Supported (read-only) | Maps OpenDAL `Metadata` (exposing `etag`, `contentType`, `contentMd5`, `version`, `userMetadata` on `OpenDALFileAttributes`). `setTimes` with non-null times and `setAttribute` throw `UnsupportedOperationException`. |
+| `Files.newDirectoryStream`, `Files.list`, `Files.walk`, `Files.find` | Supported | Supports `DirectoryStream.Filter`. Currently backed by eager `Operator.list` behind an internal `OpenDALDirectoryLister` cursor boundary; planned to switch to streaming listing once [apache/opendal#10170](https://github.com/apache/opendal/issues/10170) lands. |
+| `Files.createDirectory`, `Files.createDirectories` | Supported | Requires parent directory to exist (enabling standard `Files.createDirectories` recursion). |
+| `Files.delete`, `Files.deleteIfExists` | Supported | Throws `NoSuchFileException` / returns `false` if missing; throws `DirectoryNotEmptyException` on non-empty directories. |
+| `Files.copy` | Supported | Uses server-side `Operator.copy` when same `FileSystem` and backend supports it; otherwise streams across backends. Supports `REPLACE_EXISTING` and best-effort `COPY_ATTRIBUTES`. |
+| `Files.move` | Supported | Uses `Operator.rename` for same-FS regular files when supported; falls back to copy+delete for non-rename backends, cross-FS moves, and directory trees. `ATOMIC_MOVE` throws `AtomicMoveNotSupportedException` unless moving a regular file on a rename-capable backend. |
+| `Files.checkAccess`, `Files.isSameFile`, `FileStore`, `PathMatcher` | Supported | Supports `glob:` and `regex:` matchers. |
+| Symbolic links / hard links (`createSymbolicLink`, `createLink`, `readSymbolicLink`) | Unsupported | Throws `UnsupportedOperationException`. |
+| `FileChannel` (`FileLock`, `MappedByteBuffer`), `AsynchronousFileChannel` | Unsupported | Throws `UnsupportedOperationException`; use `Files.newByteChannel` instead. |
+| `WatchService`, `UserPrincipalLookupService`, POSIX/DOS/ACL attribute views | Unsupported | Throws `UnsupportedOperationException` (`getFileAttributeView` returns `null` for unsupported views per JDK contract). |
+| `DELETE_ON_CLOSE`, `SPARSE`, `SYNC`, `DSYNC`, creation `FileAttribute<?>...` | Unsupported | Throws `UnsupportedOperationException`. |
+
+## Exception Mapping
+
+All mapped `IOException` instances preserve the original `OpenDALException` as their cause (`getCause()`):
+
+| `OpenDALException.Code` | Mapped Exception |
+| --- | --- |
+| `NotFound` | `NoSuchFileException` |
+| `AlreadyExists` | `FileAlreadyExistsException` |
+| `PermissionDenied` | `AccessDeniedException` |
+| `NotADirectory` | `NotDirectoryException` |
+| `IsADirectory`, `IsSameFile`, `Conflict` | `FileSystemException` |
+| `ConditionNotMatch` | `FileAlreadyExistsException` (for `CREATE_NEW`), otherwise `FileSystemException` |
+| `Unsupported` | `UnsupportedOperationException` |
+| `Unexpected` (non-empty dir delete) | `DirectoryNotEmptyException` |
+| `RateLimited`, `RangeNotSatisfied`, `ChecksumMismatch`, `ConfigInvalid`, `Unexpected` | `IOException` (`ConfigInvalid` / `Unsupported` during `newFileSystem` throw `IllegalArgumentException`) |
+
+## Development
+
+Build, format, test, and verify Javadoc using the included Maven Wrapper (Java 17+):
+
+```bash
+# Run unit and backend tests (memory + fs)
+./mvnw test
+
+# Apply Palantir Java code formatting
+./mvnw spotless:apply
+
+# Full verification (format check, compile with -Werror, tests, package, Javadoc)
+./mvnw spotless:check verify javadoc:javadoc
+```
+
+To override the detected OpenDAL native classifier (for example on musl Linux):
+
+```bash
+./mvnw test -Dopendal.native.classifier=linux-x86_64-musl
+```
+
+## License
+
+Licensed under the [Apache License, Version 2.0](LICENSE).
