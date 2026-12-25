@@ -13,8 +13,7 @@
  */
 
 /**
- * Community-maintained unofficial JDK NIO.2 {@link java.nio.file.spi.FileSystemProvider}
- * implementation backed by Apache OpenDAL.
+ * JDK NIO.2 {@link java.nio.file.spi.FileSystemProvider} for Apache OpenDAL™ (community-supported).
  *
  * <p>The provider registers under the {@code opendal} URI scheme:
  * <pre>{@code

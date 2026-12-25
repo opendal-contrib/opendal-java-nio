@@ -10,7 +10,7 @@
     <packaging>jar</packaging>
 
     <name>OpenDAL Java NIO.2 FileSystemProvider</name>
-    <description>Community-maintained unofficial JDK NIO.2 FileSystemProvider for Apache OpenDAL.</description>
+    <description>JDK NIO.2 FileSystemProvider for Apache OpenDAL™ (community-supported).</description>
     <url>https://github.com/opendal-contrib/opendal-java-nio</url>
 
     <licenses>

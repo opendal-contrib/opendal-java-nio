@@ -2,9 +2,9 @@
 
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-Community-maintained **unofficial** JDK NIO.2 `FileSystemProvider` for [Apache OpenDAL™](https://opendal.apache.org/).
+JDK NIO.2 `FileSystemProvider` for [Apache OpenDAL™](https://opendal.apache.org/) (community-supported).
 
-> **Disclaimer:** This project is an independent, community-maintained integration under `opendal-contrib`. It is **not** an official Apache Software Foundation (ASF) release or endorsed by the Apache OpenDAL PMC. Apache OpenDAL, OpenDAL, and Apache are either registered trademarks or trademarks of the Apache Software Foundation.
+> **Note:** This project is maintained by members of the Apache OpenDAL™ community as a community-supported integration under `opendal-contrib`. It is developed and released independently outside the Apache Software Foundation (ASF) release process. Apache OpenDAL, OpenDAL, and Apache are either registered trademarks or trademarks of the Apache Software Foundation.
 
 ## Overview
 
