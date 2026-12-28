@@ -44,12 +44,28 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
+      - name: Set up JDK 17 and Maven Central settings
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: maven
+          problem-matcher: true
+          server-id: central
+          server-username-env-var: CENTRAL_USERNAME
+          server-password-env-var: CENTRAL_PASSWORD
+          gpg-private-key: ${{ secrets.GPG_PRIVATE_KEY }}
+
       - name: Validate release version
         run: |
           POM_VERSION=$(./mvnw -B -q -DforceStdout help:evaluate -Dexpression=project.version)
           echo "POM version: ${POM_VERSION}"
           if [[ "${POM_VERSION}" == *-SNAPSHOT ]]; then
             echo "Refusing to publish SNAPSHOT version: ${POM_VERSION}" >&2
+            exit 1
+          fi
+          if [[ ! "${POM_VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$ ]]; then
+            echo "Invalid POM release version: ${POM_VERSION}" >&2
             exit 1
           fi
           if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
@@ -60,37 +76,20 @@ jobs:
             fi
           fi
 
-      - name: Set up JDK 17 and Maven Central settings
-        uses: actions/setup-java@v6
-        with:
-          distribution: temurin
-          java-version: "17"
-          cache: maven
-          problem-matcher: true
-          server-id: central
-          server-username: CENTRAL_USERNAME
-          server-password: CENTRAL_PASSWORD
-          gpg-private-key: ${{ secrets.GPG_PRIVATE_KEY }}
-
       - name: Deploy release artifacts to Maven Central
         env:
           CENTRAL_USERNAME: ${{ secrets.CENTRAL_USERNAME }}
           CENTRAL_PASSWORD: ${{ secrets.CENTRAL_PASSWORD }}
           GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
         run: |
-          AUTO_PUBLISH="${{ inputs.auto_publish == '' && 'true' || inputs.auto_publish }}"
+          AUTO_PUBLISH="${{ github.event_name == 'push' || inputs.auto_publish }}"
           WAIT_UNTIL=$([ "${AUTO_PUBLISH}" = "true" ] && echo "published" || echo "validated")
-          GPG_ARGS=()
-          if [[ -n "${GPG_PASSPHRASE}" ]]; then
-            GPG_ARGS+=("-Dgpg.passphrase=${GPG_PASSPHRASE}")
-          fi
           ./mvnw -B -Prelease deploy -DskipTests \
             -Dcentral.autoPublish="${AUTO_PUBLISH}" \
-            -Dcentral.waitUntil="${WAIT_UNTIL}" \
-            "${GPG_ARGS[@]}"
+            -Dcentral.waitUntil="${WAIT_UNTIL}"
 
       - name: Create GitHub Release
-        if: github.ref_type == 'tag'
+        if: github.event_name == 'push' && github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

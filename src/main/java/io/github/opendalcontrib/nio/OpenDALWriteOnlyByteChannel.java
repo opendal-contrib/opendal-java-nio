@@ -67,11 +67,14 @@ final class OpenDALWriteOnlyByteChannel implements SeekableByteChannel {
                 position += remaining;
             } else {
                 byte[] chunk = new byte[Math.min(remaining, DIRECT_BUFFER_CHUNK_BYTES)];
+                int srcPos = src.position();
                 int left = remaining;
                 while (left > 0) {
                     int n = Math.min(left, chunk.length);
-                    src.get(chunk, 0, n);
+                    src.get(srcPos, chunk, 0, n);
                     outputStream.write(chunk, 0, n);
+                    srcPos += n;
+                    src.position(srcPos);
                     position += n;
                     left -= n;
                 }

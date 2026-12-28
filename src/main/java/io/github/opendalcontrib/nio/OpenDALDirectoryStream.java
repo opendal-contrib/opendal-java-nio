@@ -88,37 +88,58 @@ final class OpenDALDirectoryStream implements DirectoryStream<Path> {
 
         @Override
         public boolean hasNext() {
-            if (closed || finished) {
-                return false;
+            synchronized (OpenDALDirectoryStream.this) {
+                if (nextPath != null) {
+                    return true;
+                }
+                if (closed || finished) {
+                    return false;
+                }
             }
-            if (nextPath != null) {
+            Path fetched = fetchNext();
+            synchronized (OpenDALDirectoryStream.this) {
+                if (nextPath != null) {
+                    return true;
+                }
+                if (fetched == null) {
+                    finished = true;
+                    return false;
+                }
+                nextPath = fetched;
                 return true;
             }
-            nextPath = fetchNext();
-            if (nextPath == null) {
-                finished = true;
-                return false;
-            }
-            return true;
         }
 
         @Override
         public Path next() {
+            synchronized (OpenDALDirectoryStream.this) {
+                if (nextPath != null) {
+                    Path current = nextPath;
+                    nextPath = null;
+                    return current;
+                }
+            }
             if (!hasNext()) {
                 throw new NoSuchElementException();
             }
-            Path current = nextPath;
-            nextPath = null;
-            return current;
+            synchronized (OpenDALDirectoryStream.this) {
+                if (nextPath == null) {
+                    throw new NoSuchElementException();
+                }
+                Path current = nextPath;
+                nextPath = null;
+                return current;
+            }
         }
 
         private Path fetchNext() {
             while (true) {
-                final Entry entry;
+                final Path candidate;
                 synchronized (OpenDALDirectoryStream.this) {
                     if (closed) {
                         return null;
                     }
+                    final Entry entry;
                     try {
                         if (!cursor.hasNext()) {
                             return null;
@@ -127,14 +148,14 @@ final class OpenDALDirectoryStream implements DirectoryStream<Path> {
                     } catch (IOException ex) {
                         throw new DirectoryIteratorException(ex);
                     }
+
+                    String childName = extractDirectChildName(entry.path, dirPrefix);
+                    if (childName == null || !seenChildNames.add(childName)) {
+                        continue;
+                    }
+                    candidate = dir.resolve(childName);
                 }
 
-                String childName = extractDirectChildName(entry.path, dirPrefix);
-                if (childName == null || !seenChildNames.add(childName)) {
-                    continue;
-                }
-
-                Path candidate = dir.resolve(childName);
                 if (filter != null) {
                     try {
                         if (!filter.accept(candidate)) {

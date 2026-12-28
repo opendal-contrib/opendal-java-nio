@@ -114,9 +114,9 @@ class OpenDALUriAndLifecycleTest {
     }
 
     @Test
-    void queryCanonicalizationAndEnvOverride(@TempDir Path tempDir) throws IOException {
+    void queryCanonicalizationEnvSecretsAndConflictRejection(@TempDir Path tempDir) throws IOException {
         Path rootA = tempDir.resolve("a+b");
-        Path rootB = tempDir.resolve("override");
+        Path rootB = tempDir.resolve("other");
         Files.createDirectories(rootA);
         Files.createDirectories(rootB);
 
@@ -124,24 +124,41 @@ class OpenDALUriAndLifecycleTest {
         URI uri1 = URI.create("opendal://fs?root=" + encodedA + "&custom_key=1");
         URI uri2 = URI.create("opendal://fs?custom_key=1&root=" + encodedA);
 
-        // Env overrides query "root" and secrets in env are never exposed in Path.toUri()
+        // Conflicting value between URI query and env is rejected so Path.toUri() stays truthful
+        assertThatThrownBy(() -> FileSystems.newFileSystem(uri1, Map.of("root", rootB.toString())))
+                .isInstanceOf(IllegalArgumentException.class);
+
+        // Matching value or additional env-only credentials succeed, and env secrets never appear in toUri()
         try (FileSystem fs =
-                FileSystems.newFileSystem(uri1, Map.of("root", rootB.toString(), "secret_token", "top-secret"))) {
+                FileSystems.newFileSystem(uri1, Map.of("root", rootA.toString(), "secret_token", "top-secret"))) {
             assertThat(FileSystems.getFileSystem(uri2)).isSameAs(fs);
             Path file = fs.getPath("/hello.txt");
-            Files.writeString(file, "from-env-root");
+            Files.writeString(file, "from-root-a");
 
-            assertThat(Files.readString(rootB.resolve("hello.txt"))).isEqualTo("from-env-root");
-            assertThat(Files.exists(rootA.resolve("hello.txt"))).isFalse();
+            assertThat(Files.readString(rootA.resolve("hello.txt"))).isEqualTo("from-root-a");
             assertThat(file.toUri().toString()).doesNotContain("top-secret");
             assertThat(Paths.get(file.toUri())).isEqualTo(file);
         }
     }
 
     @Test
-    void prebuiltOperatorIsDuplicatedAndCallerRetainsOwnership() throws IOException {
+    void prebuiltOperatorValidationOwnershipAndSharedBackingStoreProtection(@TempDir Path tempDir) throws IOException {
         URI uri = URI.create("opendal://prebuilt-" + UUID.randomUUID() + "@memory/");
         try (Operator op = Operator.of("memory", Map.of())) {
+            // Mismatched scheme or extra env/query options are rejected
+            assertThatThrownBy(() -> FileSystems.newFileSystem(
+                            URI.create("opendal://bad-scheme-" + UUID.randomUUID() + "@fs/"),
+                            Map.of(OpenDALFileSystemProvider.ENV_OPERATOR, op)))
+                    .isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> FileSystems.newFileSystem(
+                            URI.create("opendal://extra-env-" + UUID.randomUUID() + "@memory/"),
+                            Map.of(OpenDALFileSystemProvider.ENV_OPERATOR, op, "root", "/x")))
+                    .isInstanceOf(IllegalArgumentException.class);
+            assertThatThrownBy(() -> FileSystems.newFileSystem(
+                            URI.create("opendal://extra-q-" + UUID.randomUUID() + "@memory?root=/x"),
+                            Map.of(OpenDALFileSystemProvider.ENV_OPERATOR, op)))
+                    .isInstanceOf(IllegalArgumentException.class);
+
             op.write("seed.txt", "seeded");
             try (FileSystem fs = FileSystems.newFileSystem(uri, Map.of(OpenDALFileSystemProvider.ENV_OPERATOR, op))) {
                 assertThat(Files.readString(fs.getPath("/seed.txt"))).isEqualTo("seeded");
@@ -149,6 +166,42 @@ class OpenDALUriAndLifecycleTest {
             }
             // Closing FileSystem must not dispose caller's Operator
             assertThat(new String(op.read("added.txt"))).isEqualTo("from-nio");
+
+            // Two aliases wrapping the same Operator must NOT destroy data on self-move or descendant-dir move
+            String raceId = UUID.randomUUID().toString();
+            try (FileSystem a = FileSystems.newFileSystem(
+                            URI.create("opendal://alias-a-" + raceId + "@memory/"),
+                            Map.of(OpenDALFileSystemProvider.ENV_OPERATOR, op));
+                    FileSystem b = FileSystems.newFileSystem(
+                            URI.create("opendal://alias-b-" + raceId + "@memory/"),
+                            Map.of(OpenDALFileSystemProvider.ENV_OPERATOR, op))) {
+                Path src = a.getPath("/added.txt");
+                Path dst = b.getPath("/added.txt");
+                Files.move(src, dst, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                assertThat(Files.readString(src)).isEqualTo("from-nio");
+
+                Files.createDirectories(a.getPath("/shared-dir/sub"));
+                Files.writeString(a.getPath("/shared-dir/file.txt"), "keep");
+                assertThatThrownBy(() -> Files.move(a.getPath("/shared-dir"), b.getPath("/shared-dir/sub/moved")))
+                        .isInstanceOf(java.nio.file.FileSystemException.class);
+                assertThat(Files.readString(a.getPath("/shared-dir/file.txt"))).isEqualTo("keep");
+            }
+        }
+
+        // Two fs FileSystems pointing to overlapping local roots also detect same underlying file
+        Path nested = tempDir.resolve("sub");
+        Files.createDirectories(nested);
+        String fsId = UUID.randomUUID().toString();
+        try (FileSystem parentFs = FileSystems.newFileSystem(
+                        URI.create("opendal://p-" + fsId + "@fs/"), Map.of("root", tempDir.toString()));
+                FileSystem childFs = FileSystems.newFileSystem(
+                        URI.create("opendal://c-" + fsId + "@fs/"), Map.of("root", nested.toString()))) {
+            Files.writeString(parentFs.getPath("/sub/overlap.txt"), "safe");
+            Files.move(
+                    parentFs.getPath("/sub/overlap.txt"),
+                    childFs.getPath("/overlap.txt"),
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            assertThat(Files.readString(childFs.getPath("/overlap.txt"))).isEqualTo("safe");
         }
     }
 
@@ -163,6 +216,10 @@ class OpenDALUriAndLifecycleTest {
         assertThatThrownBy(() -> FileSystems.newFileSystem(URI.create("opendal://no_such_service/"), Map.of()))
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> FileSystems.newFileSystem(URI.create("opendal://fs/"), Map.of()))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> OpenDALUriSpec.parse(URI.create("opendal://s3?bucket=a&bucket=b"), true))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> OpenDALUriSpec.percentDecode("/bad%FFutf8"))
                 .isInstanceOf(IllegalArgumentException.class);
 
         Map<String, Object> nullOperatorEnv = new java.util.HashMap<>();

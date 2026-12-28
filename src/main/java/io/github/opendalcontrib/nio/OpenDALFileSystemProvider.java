@@ -45,8 +45,10 @@ import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.FileAttribute;
 import java.nio.file.attribute.FileAttributeView;
 import java.nio.file.spi.FileSystemProvider;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -54,6 +56,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.UUID;
+import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import org.apache.opendal.Capability;
@@ -82,15 +86,17 @@ import org.apache.opendal.WriteOptions;
  *       sharing the same service and URI query (for example {@code opendal://a@memory/} and
  *       {@code opendal://b@memory/}).</li>
  *   <li>URI query parameters supply base OpenDAL configuration properties; entries in the
- *       {@code env} map passed to {@link #newFileSystem(URI, Map)} override matching URI query
- *       keys. Pass credentials in {@code env} rather than the URI so secrets never appear in
- *       {@link Path#toUri()}.</li>
+ *       {@code env} map passed to {@link #newFileSystem(URI, Map)} supply additional properties
+ *       (such as credentials) without exposing them in {@link Path#toUri()}. Conflicting values
+ *       for the same key between URI query and {@code env} are rejected with
+ *       {@link IllegalArgumentException}.</li>
  *   <li>To wrap a pre-configured {@link Operator} (for example one with custom layers), pass it
- *       under {@link #ENV_OPERATOR}. The provider duplicates the native handle so the caller
- *       retains independent ownership of its {@link Operator}.</li>
+ *       under {@link #ENV_OPERATOR} with a URI whose service scheme matches the operator's scheme
+ *       and no extra config keys in {@code env}. The provider duplicates the native handle so the
+ *       caller retains independent ownership of its {@link Operator}.</li>
  * </ul>
  */
-public class OpenDALFileSystemProvider extends FileSystemProvider {
+public final class OpenDALFileSystemProvider extends FileSystemProvider {
     /** Default URI scheme registered by this provider ({@value}). */
     public static final String SCHEME = "opendal";
 
@@ -108,6 +114,7 @@ public class OpenDALFileSystemProvider extends FileSystemProvider {
 
     private final ConcurrentHashMap<OpenDALUriSpec.FileSystemKey, OpenDALFileSystem> fileSystems =
             new ConcurrentHashMap<>();
+    private final Map<Operator, UUID> prebuiltOperatorIds = Collections.synchronizedMap(new WeakHashMap<>());
     private final OpenDALDirectoryLister directoryLister;
 
     /** Creates a new {@code OpenDALFileSystemProvider} using the default directory lister. */
@@ -132,12 +139,12 @@ public class OpenDALFileSystemProvider extends FileSystemProvider {
             throw new FileSystemAlreadyExistsException("FileSystem already exists for URI: " + key.toUri("/"));
         }
 
-        Operator operator = createOperator(key, env);
+        CreatedOperator created = createOperator(key, env);
         final OpenDALFileSystem fs;
         try {
-            fs = new OpenDALFileSystem(this, key, operator);
+            fs = new OpenDALFileSystem(this, key, created.operator(), created.backingStoreId());
         } catch (Throwable t) {
-            operator.close();
+            created.operator().close();
             throw t;
         }
         OpenDALFileSystem existing = fileSystems.putIfAbsent(key, fs);
@@ -174,16 +181,31 @@ public class OpenDALFileSystemProvider extends FileSystemProvider {
         fileSystems.remove(key, fs);
     }
 
-    private Operator createOperator(OpenDALUriSpec.FileSystemKey key, Map<String, ?> env) throws IOException {
+    private record CreatedOperator(Operator operator, UUID backingStoreId) {}
+
+    private CreatedOperator createOperator(OpenDALUriSpec.FileSystemKey key, Map<String, ?> env) throws IOException {
         Map<String, ?> safeEnv = (env == null) ? Collections.emptyMap() : env;
         if (safeEnv.containsKey(ENV_OPERATOR)) {
+            if (safeEnv.size() > 1 || !key.queryParams().isEmpty()) {
+                throw new IllegalArgumentException("Environment key '" + ENV_OPERATOR
+                        + "' cannot be combined with URI query parameters or" + " additional env properties");
+            }
             Object prebuilt = safeEnv.get(ENV_OPERATOR);
             if (!(prebuilt instanceof Operator sourceOperator)) {
                 throw new IllegalArgumentException(
                         "Environment key '" + ENV_OPERATOR + "' must be an org.apache.opendal.Operator");
             }
+            String actualScheme = sourceOperator.info != null ? sourceOperator.info.scheme : null;
+            if (actualScheme == null || !actualScheme.equalsIgnoreCase(key.service())) {
+                throw new IllegalArgumentException("URI service scheme '" + key.service()
+                        + "' does not match pre-built Operator scheme '" + actualScheme + "'");
+            }
+            UUID backingStoreId;
+            synchronized (prebuiltOperatorIds) {
+                backingStoreId = prebuiltOperatorIds.computeIfAbsent(sourceOperator, ignored -> UUID.randomUUID());
+            }
             try {
-                return sourceOperator.duplicate();
+                return new CreatedOperator(sourceOperator.duplicate(), backingStoreId);
             } catch (OpenDALException ex) {
                 RuntimeException mapped = OpenDALExceptionMapper.mapNewFileSystemFailure(ex, key.service());
                 if (mapped != null) {
@@ -203,11 +225,17 @@ public class OpenDALFileSystemProvider extends FileSystemProvider {
             if (value == null) {
                 throw new IllegalArgumentException("Null value for configuration key '" + propKey + "'");
             }
-            config.put(propKey, value.toString());
+            String strValue = value.toString();
+            String existingQueryVal = key.queryParams().get(propKey);
+            if (existingQueryVal != null && !existingQueryVal.equals(strValue)) {
+                throw new IllegalArgumentException(
+                        "Configuration key '" + propKey + "' has conflicting values between URI query and env");
+            }
+            config.put(propKey, strValue);
         }
 
         try {
-            return Operator.of(key.service(), config);
+            return new CreatedOperator(Operator.of(key.service(), config), UUID.randomUUID());
         } catch (OpenDALException ex) {
             RuntimeException mapped = OpenDALExceptionMapper.mapNewFileSystemFailure(ex, key.service());
             if (mapped != null) {
@@ -548,12 +576,12 @@ public class OpenDALFileSystemProvider extends FileSystemProvider {
         }
 
         OpenDALFileAttributes srcAttrs = statExisting(src);
-        if (isSamePath(src, dst)) {
+        if (isSameUnderlyingPath(src, dst)) {
             return;
         }
 
         ensureTargetParentIsDirectory(dst);
-        prepareTargetForWrite(dst, dstOp, replaceExisting, srcAttrs.isDirectory(), false, src.toString());
+        prepareTargetForWrite(dst, dstOp, replaceExisting, srcAttrs.isDirectory());
 
         if (srcAttrs.isDirectory()) {
             String dstDirKey = dst.toOpenDALDirKey();
@@ -597,7 +625,7 @@ public class OpenDALFileSystemProvider extends FileSystemProvider {
         }
 
         OpenDALFileAttributes srcAttrs = statExisting(src);
-        if (isSamePath(src, dst)) {
+        if (isSameUnderlyingPath(src, dst)) {
             return;
         }
 
@@ -606,23 +634,22 @@ public class OpenDALFileSystemProvider extends FileSystemProvider {
         if (srcNorm.isRoot()) {
             throw new FileSystemException(src.toString(), dst.toString(), "Cannot move root directory");
         }
-        if (srcAttrs.isDirectory() && srcFs.equals(dstFs) && dstNorm.startsWith(srcNorm)) {
+        if (srcAttrs.isDirectory() && isSameOrDescendantUnderlyingPath(dstNorm, srcNorm)) {
             throw new FileSystemException(
                     src.toString(), dst.toString(), "Cannot move a directory into its own descendant");
         }
 
-        boolean sameFs = srcFs.equals(dstFs);
         if (atomicMove) {
-            if (!sameFs || srcAttrs.isDirectory() || !srcOp.info.capability.rename) {
-                throw new AtomicMoveNotSupportedException(
-                        src.toString(),
-                        dst.toString(),
-                        "Atomic move is only supported for regular files within a rename-capable backend");
-            }
+            throw new AtomicMoveNotSupportedException(
+                    src.toString(),
+                    dst.toString(),
+                    "ATOMIC_MOVE is not supported because OpenDAL rename does not guarantee atomic semantics across"
+                            + " backends");
         }
 
+        boolean sameFs = srcFs.equals(dstFs);
         ensureTargetParentIsDirectory(dst);
-        prepareTargetForWrite(dst, dstOp, replaceExisting, srcAttrs.isDirectory(), atomicMove, src.toString());
+        prepareTargetForWrite(dst, dstOp, replaceExisting, srcAttrs.isDirectory());
 
         if (srcAttrs.isRegularFile()) {
             if (sameFs && srcOp.info.capability.rename) {
@@ -645,13 +672,7 @@ public class OpenDALFileSystemProvider extends FileSystemProvider {
         moveDirectoryTree(srcNorm, dstNorm, srcFs, dstFs, srcOp, dstOp);
     }
 
-    private void prepareTargetForWrite(
-            OpenDALPath dst,
-            Operator dstOp,
-            boolean replaceExisting,
-            boolean sourceIsDir,
-            boolean atomicMove,
-            String sourceDisplay)
+    private void prepareTargetForWrite(OpenDALPath dst, Operator dstOp, boolean replaceExisting, boolean sourceIsDir)
             throws IOException {
         OpenDALPath dstNorm = dst.toAbsolutePath().normalize();
         if (dstNorm.isRoot()) {
@@ -670,12 +691,6 @@ public class OpenDALFileSystemProvider extends FileSystemProvider {
                 throw new DirectoryNotEmptyException(dst.toString());
             }
             if (!sourceIsDir) {
-                if (atomicMove) {
-                    throw new AtomicMoveNotSupportedException(
-                            sourceDisplay,
-                            dst.toString(),
-                            "Cannot atomically replace an existing directory target with a regular file");
-                }
                 try {
                     dstOp.delete(dstDirKey);
                 } catch (OpenDALException ex) {
@@ -753,11 +768,19 @@ public class OpenDALFileSystemProvider extends FileSystemProvider {
 
         boolean sameFs = srcFs.equals(dstFs);
         boolean canServerCopy = sameFs && srcOp.info.capability.copy;
+        List<String> copiedFiles = new ArrayList<>();
+        List<String> sourceDirs = new ArrayList<>();
 
         for (Entry entry : entries) {
             String entryKey = entry.path.startsWith("/") ? entry.path.substring(1) : entry.path;
-            if (!entryKey.startsWith(srcDirKey) || entryKey.equals(srcDirKey)) {
+            if (entryKey.equals(srcDirKey)) {
                 continue;
+            }
+            if (!entryKey.startsWith(srcDirKey)) {
+                throw new FileSystemException(
+                        srcDir.toString(),
+                        dstDir.toString(),
+                        "Unexpected listing entry '" + entry.path + "' outside source directory '" + srcDirKey + "'");
             }
             String relative = entryKey.substring(srcDirKey.length());
             if (relative.isEmpty()) {
@@ -765,9 +788,11 @@ public class OpenDALFileSystemProvider extends FileSystemProvider {
             }
             String targetKey = dstDirKey + relative;
             if (entry.metadata.isDir() || relative.endsWith("/")) {
-                String normalizedDir = targetKey.endsWith("/") ? targetKey : targetKey + "/";
+                String normalizedSrcDir = entryKey.endsWith("/") ? entryKey : entryKey + "/";
+                String normalizedDstDir = targetKey.endsWith("/") ? targetKey : targetKey + "/";
+                sourceDirs.add(normalizedSrcDir);
                 try {
-                    dstOp.createDir(normalizedDir);
+                    dstOp.createDir(normalizedDstDir);
                 } catch (OpenDALException ex) {
                     throw OpenDALExceptionMapper.map(ex, dstDir.toString(), null);
                 }
@@ -781,13 +806,35 @@ public class OpenDALFileSystemProvider extends FileSystemProvider {
                 } else {
                     streamCopy(srcOp, entryKey, srcDir.toString(), dstOp, targetKey, dstDir.toString());
                 }
+                copiedFiles.add(entryKey);
             }
         }
 
-        try {
-            srcOp.removeAll(srcDirKey);
-        } catch (OpenDALException ex) {
-            throw OpenDALExceptionMapper.map(ex, srcDir.toString(), null);
+        // Delete only the exact files copied from the snapshot so concurrent writes into the
+        // source directory after listing are never silently lost.
+        for (String copiedFile : copiedFiles) {
+            try {
+                srcOp.delete(copiedFile);
+            } catch (OpenDALException ex) {
+                if (ex.getCode() != OpenDALException.Code.NotFound) {
+                    throw OpenDALExceptionMapper.map(ex, srcDir.toString(), null);
+                }
+            }
+        }
+
+        sourceDirs.add(srcDirKey);
+        sourceDirs.sort(Comparator.comparingInt(String::length).reversed());
+        for (String dirKeyToDelete : sourceDirs) {
+            if (hasDirectChildren(srcOp, dirKeyToDelete, srcDir.toString())) {
+                throw new DirectoryNotEmptyException(srcDir.toString());
+            }
+            try {
+                srcOp.delete(dirKeyToDelete);
+            } catch (OpenDALException ex) {
+                if (ex.getCode() != OpenDALException.Code.NotFound) {
+                    throw OpenDALExceptionMapper.map(ex, srcDir.toString(), null);
+                }
+            }
         }
     }
 
@@ -865,9 +912,65 @@ public class OpenDALFileSystemProvider extends FileSystemProvider {
         return false;
     }
 
-    private static boolean isSamePath(OpenDALPath p1, OpenDALPath p2) {
-        return p1.getFileSystem().equals(p2.getFileSystem())
-                && p1.toAbsolutePath().normalize().equals(p2.toAbsolutePath().normalize());
+    private static boolean mayShareBackingStore(OpenDALFileSystem fs1, OpenDALFileSystem fs2) {
+        if (fs1.equals(fs2) || fs1.backingStoreId().equals(fs2.backingStoreId())) {
+            return true;
+        }
+        String scheme1 = fs1.operatorInfo().scheme;
+        String scheme2 = fs2.operatorInfo().scheme;
+        if (!Objects.equals(scheme1, scheme2)) {
+            return false;
+        }
+        // Independent Operator.of("memory", ...) instances never share state; shared memory
+        // instances created via ENV_OPERATOR are already matched by backingStoreId above.
+        if ("memory".equalsIgnoreCase(scheme1)) {
+            return false;
+        }
+        return Objects.equals(fs1.operatorInfo().name, fs2.operatorInfo().name);
+    }
+
+    private static String effectiveStoragePath(OpenDALPath path) {
+        OpenDALFileSystem fs = path.getFileSystem();
+        String root = fs.operatorInfo().root;
+        String normalizedRoot = (root == null || root.isEmpty()) ? "/" : root.replace('\\', '/');
+        if (!normalizedRoot.startsWith("/")) {
+            normalizedRoot = "/" + normalizedRoot;
+        }
+        while (normalizedRoot.length() > 1 && normalizedRoot.endsWith("/")) {
+            normalizedRoot = normalizedRoot.substring(0, normalizedRoot.length() - 1);
+        }
+        String rel = path.toAbsolutePath().normalize().toString();
+        if ("/".equals(normalizedRoot)) {
+            return rel;
+        }
+        if ("/".equals(rel)) {
+            return normalizedRoot;
+        }
+        return normalizedRoot + rel;
+    }
+
+    private static boolean isSameUnderlyingPath(OpenDALPath p1, OpenDALPath p2) {
+        OpenDALFileSystem fs1 = p1.getFileSystem();
+        OpenDALFileSystem fs2 = p2.getFileSystem();
+        if (!mayShareBackingStore(fs1, fs2)) {
+            return false;
+        }
+        return effectiveStoragePath(p1).equals(effectiveStoragePath(p2));
+    }
+
+    private static boolean isSameOrDescendantUnderlyingPath(OpenDALPath candidate, OpenDALPath ancestor) {
+        OpenDALFileSystem fs1 = candidate.getFileSystem();
+        OpenDALFileSystem fs2 = ancestor.getFileSystem();
+        if (!mayShareBackingStore(fs1, fs2)) {
+            return false;
+        }
+        String candEff = effectiveStoragePath(candidate);
+        String ancEff = effectiveStoragePath(ancestor);
+        if (candEff.equals(ancEff)) {
+            return true;
+        }
+        String prefix = "/".equals(ancEff) ? "/" : ancEff + "/";
+        return candEff.startsWith(prefix);
     }
 
     @Override
@@ -1011,7 +1114,7 @@ public class OpenDALFileSystemProvider extends FileSystemProvider {
         for (String name : names) {
             result.put(name, readBasicAttributeValue(attrs, name));
         }
-        return result;
+        return Collections.unmodifiableMap(result);
     }
 
     private static boolean isKnownBasicAttribute(String name) {

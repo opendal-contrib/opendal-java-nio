@@ -27,6 +27,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
@@ -45,6 +46,7 @@ public final class OpenDALFileSystem extends FileSystem {
     private static final AtomicLong INSTANCE_ID_GENERATOR = new AtomicLong();
 
     private final long instanceId = INSTANCE_ID_GENERATOR.incrementAndGet();
+    private final UUID backingStoreId;
     private final OpenDALFileSystemProvider provider;
     private final OpenDALUriSpec.FileSystemKey key;
     private final Operator operator;
@@ -53,12 +55,21 @@ public final class OpenDALFileSystem extends FileSystem {
     private final AtomicBoolean closed = new AtomicBoolean(false);
     private final Set<AutoCloseable> openResources = ConcurrentHashMap.newKeySet();
 
-    OpenDALFileSystem(OpenDALFileSystemProvider provider, OpenDALUriSpec.FileSystemKey key, Operator operator) {
+    OpenDALFileSystem(
+            OpenDALFileSystemProvider provider,
+            OpenDALUriSpec.FileSystemKey key,
+            Operator operator,
+            UUID backingStoreId) {
         this.provider = Objects.requireNonNull(provider, "provider");
         this.key = Objects.requireNonNull(key, "key");
         this.operator = Objects.requireNonNull(operator, "operator");
+        this.backingStoreId = Objects.requireNonNull(backingStoreId, "backingStoreId");
         this.fileStore = new OpenDALFileStore(key, operator.info);
         this.rootPath = OpenDALPath.root(this);
+    }
+
+    UUID backingStoreId() {
+        return backingStoreId;
     }
 
     OpenDALUriSpec.FileSystemKey key() {
@@ -120,12 +131,7 @@ public final class OpenDALFileSystem extends FileSystem {
         return key.service();
     }
 
-    /**
-     * Returns metadata about the underlying OpenDAL {@link Operator}, including its capabilities.
-     *
-     * @return the operator info
-     */
-    public OperatorInfo operatorInfo() {
+    OperatorInfo operatorInfo() {
         return operator.info;
     }
 

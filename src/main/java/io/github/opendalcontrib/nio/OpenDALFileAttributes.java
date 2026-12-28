@@ -18,6 +18,7 @@ import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.FileTime;
 import java.time.Instant;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
 import org.apache.opendal.Metadata;
@@ -28,12 +29,29 @@ import org.apache.opendal.Metadata;
 public final class OpenDALFileAttributes implements BasicFileAttributes {
     private static final FileTime EPOCH = FileTime.from(Instant.EPOCH);
 
-    private final Metadata metadata;
+    private final boolean regularFile;
+    private final boolean directory;
+    private final long size;
     private final FileTime lastModifiedTime;
+    private final String etag;
+    private final String contentType;
+    private final String contentMd5;
+    private final String version;
+    private final Map<String, String> userMetadata;
 
     OpenDALFileAttributes(Metadata metadata) {
-        this.metadata = Objects.requireNonNull(metadata, "metadata");
+        Objects.requireNonNull(metadata, "metadata");
+        this.regularFile = metadata.isFile();
+        this.directory = metadata.isDir();
+        this.size = this.directory ? 0L : metadata.contentLength;
         this.lastModifiedTime = metadata.lastModified != null ? FileTime.from(metadata.lastModified) : EPOCH;
+        this.etag = metadata.etag;
+        this.contentType = metadata.contentType;
+        this.contentMd5 = metadata.contentMd5;
+        this.version = metadata.version;
+        this.userMetadata = metadata.userMetadata == null || metadata.userMetadata.isEmpty()
+                ? Collections.emptyMap()
+                : Collections.unmodifiableMap(new LinkedHashMap<>(metadata.userMetadata));
     }
 
     static OpenDALFileAttributes syntheticRootDirectory() {
@@ -61,12 +79,12 @@ public final class OpenDALFileAttributes implements BasicFileAttributes {
 
     @Override
     public boolean isRegularFile() {
-        return metadata.isFile();
+        return regularFile;
     }
 
     @Override
     public boolean isDirectory() {
-        return metadata.isDir();
+        return directory;
     }
 
     @Override
@@ -76,12 +94,12 @@ public final class OpenDALFileAttributes implements BasicFileAttributes {
 
     @Override
     public boolean isOther() {
-        return !isRegularFile() && !isDirectory();
+        return !regularFile && !directory;
     }
 
     @Override
     public long size() {
-        return isDirectory() ? 0L : metadata.contentLength;
+        return size;
     }
 
     @Override
@@ -95,7 +113,7 @@ public final class OpenDALFileAttributes implements BasicFileAttributes {
      * @return the ETag value, or {@code null}
      */
     public String etag() {
-        return metadata.etag;
+        return etag;
     }
 
     /**
@@ -104,7 +122,7 @@ public final class OpenDALFileAttributes implements BasicFileAttributes {
      * @return the content type, or {@code null}
      */
     public String contentType() {
-        return metadata.contentType;
+        return contentType;
     }
 
     /**
@@ -113,7 +131,7 @@ public final class OpenDALFileAttributes implements BasicFileAttributes {
      * @return the content MD5 digest, or {@code null}
      */
     public String contentMd5() {
-        return metadata.contentMd5;
+        return contentMd5;
     }
 
     /**
@@ -122,7 +140,7 @@ public final class OpenDALFileAttributes implements BasicFileAttributes {
      * @return the object version, or {@code null}
      */
     public String version() {
-        return metadata.version;
+        return version;
     }
 
     /**
@@ -131,17 +149,6 @@ public final class OpenDALFileAttributes implements BasicFileAttributes {
      * @return unmodifiable user metadata map
      */
     public Map<String, String> userMetadata() {
-        return metadata.userMetadata == null
-                ? Collections.emptyMap()
-                : Collections.unmodifiableMap(metadata.userMetadata);
-    }
-
-    /**
-     * Returns the underlying OpenDAL {@link Metadata} object.
-     *
-     * @return the OpenDAL metadata
-     */
-    public Metadata metadata() {
-        return metadata;
+        return userMetadata;
     }
 }

@@ -295,12 +295,12 @@ abstract class AbstractOpenDALBackendTest {
         assertThat(attrs.creationTime()).isNotNull();
 
         OpenDALFileAttributes openAttrs = Files.readAttributes(file, OpenDALFileAttributes.class);
-        assertThat(openAttrs.metadata()).isNotNull();
-        assertThat(openAttrs.userMetadata()).isNotNull();
+        assertThat(openAttrs.userMetadata()).isEmpty();
 
         Map<String, Object> allMap = Files.readAttributes(file, "basic:*");
         assertThat(allMap).containsKeys("size", "isRegularFile", "isDirectory", "lastModifiedTime");
         assertThat(allMap.get("size")).isEqualTo(5L);
+        assertThatThrownBy(() -> allMap.put("size", 0L)).isInstanceOf(UnsupportedOperationException.class);
 
         Map<String, Object> subset = Files.readAttributes(file, "size,isDirectory");
         assertThat(subset).containsOnlyKeys("size", "isDirectory");
@@ -451,16 +451,10 @@ abstract class AbstractOpenDALBackendTest {
         assertThat(Files.exists(dst)).isFalse();
         assertThat(Files.readString(moved)).isEqualTo("updated");
 
-        // Atomic move matches backend rename capability
+        // ATOMIC_MOVE is always rejected because OpenDAL rename does not guarantee atomicity across backends
         Path atomicTarget = fs.getPath("/atomic.txt");
-        if (fs.operatorInfo().capability.rename) {
-            Files.move(moved, atomicTarget, StandardCopyOption.ATOMIC_MOVE);
-            assertThat(Files.exists(moved)).isFalse();
-            assertThat(Files.readString(atomicTarget)).isEqualTo("updated");
-        } else {
-            assertThatThrownBy(() -> Files.move(moved, atomicTarget, StandardCopyOption.ATOMIC_MOVE))
-                    .isInstanceOf(AtomicMoveNotSupportedException.class);
-        }
+        assertThatThrownBy(() -> Files.move(moved, atomicTarget, StandardCopyOption.ATOMIC_MOVE))
+                .isInstanceOf(AtomicMoveNotSupportedException.class);
 
         // Directory copy creates an empty target dir
         Files.createDirectories(fs.getPath("/dir-src/sub"));
@@ -576,15 +570,40 @@ abstract class AbstractOpenDALBackendTest {
                             "/implicit", "/implicit/sub", "/implicit/sub/leaf1.txt", "/implicit/sub/leaf2.txt");
         }
 
-        // Closing DirectoryStream mid-iteration stops iteration cleanly
+        // Pre-fetched element from hasNext() before close() is still returned by next() per JDK contract
         final java.util.Iterator<Path> it;
         try (DirectoryStream<Path> ds = Files.newDirectoryStream(fs.getPath("/implicit/sub"))) {
             it = ds.iterator();
             assertThat(it.hasNext()).isTrue();
-            assertThat(it.next()).isNotNull();
+            // Do NOT consume before close()
         }
+        assertThat(it.next()).isNotNull();
         assertThat(it.hasNext()).isFalse();
         assertThatThrownBy(it::next).isInstanceOf(java.util.NoSuchElementException.class);
+    }
+
+    @Test
+    void defaultLocalFileSystemCopyAndTempFilesInterop(@org.junit.jupiter.api.io.TempDir Path localTemp)
+            throws IOException {
+        Path localSrc = localTemp.resolve("upload.txt");
+        Files.writeString(localSrc, "from-local-disk");
+
+        // Local -> OpenDAL copy (without COPY_ATTRIBUTES) and OpenDAL -> Local move
+        Path remote = fs.getPath("/interop/upload.txt");
+        Files.createDirectories(remote.getParent());
+        Files.copy(localSrc, remote);
+        assertThat(Files.readString(remote)).isEqualTo("from-local-disk");
+
+        Path localBack = localTemp.resolve("downloaded.txt");
+        Files.move(remote, localBack);
+        assertThat(Files.exists(remote)).isFalse();
+        assertThat(Files.readString(localBack)).isEqualTo("from-local-disk");
+
+        // Files.createTempFile and Files.createTempDirectory work on OpenDALFileSystem
+        Path tempDir = Files.createTempDirectory(fs.getPath("/interop"), "tmp-dir-");
+        assertThat(Files.isDirectory(tempDir)).isTrue();
+        Path tempFile = Files.createTempFile(tempDir, "tmp-", ".dat");
+        assertThat(Files.isRegularFile(tempFile)).isTrue();
     }
 
     @Test

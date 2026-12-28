@@ -25,7 +25,7 @@ import java.util.regex.PatternSyntaxException;
  * syntaxes over POSIX-style {@link OpenDALPath} strings.
  */
 final class OpenDALPathMatcher implements PathMatcher {
-    private static final String REGEX_META = ".^$+{[]|()";
+    private static final String REGEX_META = ".^$+{[]|()*?";
     private final Pattern pattern;
 
     private OpenDALPathMatcher(Pattern pattern) {
@@ -42,7 +42,7 @@ final class OpenDALPathMatcher implements PathMatcher {
         String syntax = syntaxAndPattern.substring(0, colon);
         String expr = syntaxAndPattern.substring(colon + 1);
         if ("glob".equalsIgnoreCase(syntax)) {
-            return new OpenDALPathMatcher(Pattern.compile(toRegexFromGlob(expr)));
+            return new OpenDALPathMatcher(Pattern.compile(toRegexFromGlob(expr), Pattern.DOTALL));
         }
         if ("regex".equalsIgnoreCase(syntax)) {
             return new OpenDALPathMatcher(Pattern.compile(expr));

@@ -16,6 +16,9 @@ package io.github.opendalcontrib.nio;
 
 import java.io.ByteArrayOutputStream;
 import java.net.URI;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.Locale;
@@ -177,6 +180,9 @@ final class OpenDALUriSpec {
                 if (key.isEmpty()) {
                     throw new IllegalArgumentException("Empty query parameter key in URI query: " + rawQuery);
                 }
+                if (params.containsKey(key)) {
+                    throw new IllegalArgumentException("Duplicate query parameter '" + key + "' in URI query");
+                }
                 params.put(key, percentDecode(rawValue));
             }
             if (amp < 0) {
@@ -239,7 +245,16 @@ final class OpenDALUriSpec {
             out.write((hi << 4) | lo);
             i = nextPct + 3;
         }
-        return out.toString(StandardCharsets.UTF_8);
+        try {
+            return StandardCharsets.UTF_8
+                    .newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                    .decode(ByteBuffer.wrap(out.toByteArray()))
+                    .toString();
+        } catch (CharacterCodingException ex) {
+            throw new IllegalArgumentException("Malformed UTF-8 percent-encoding in URI component: " + input, ex);
+        }
     }
 
     static String percentEncode(String input, boolean pathSegment) {

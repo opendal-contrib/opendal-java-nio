@@ -245,6 +245,18 @@ class OpenDALPathTest {
         assertThat(escapedRangeEnd.matches(fs.getPath("/[.txt"))).isTrue();
         assertThat(escapedRangeEnd.matches(fs.getPath("/\\.txt"))).isTrue();
 
+        // Escaped glob wildcards match literal '*' and '?', and '**' matches newlines
+        PathMatcher escapedStar = fs.getPathMatcher("glob:/file\\*.txt");
+        assertThat(escapedStar.matches(fs.getPath("/file*.txt"))).isTrue();
+        assertThat(escapedStar.matches(fs.getPath("/fileeee.txt"))).isFalse();
+
+        PathMatcher escapedQuestion = fs.getPathMatcher("glob:/file\\?.txt");
+        assertThat(escapedQuestion.matches(fs.getPath("/file?.txt"))).isTrue();
+        assertThat(escapedQuestion.matches(fs.getPath("/filea.txt"))).isFalse();
+
+        PathMatcher newlineGlob = fs.getPathMatcher("glob:/logs/**");
+        assertThat(newlineGlob.matches(fs.getPath("/logs/line1\nline2.log"))).isTrue();
+
         PathMatcher regex = fs.getPathMatcher("regex:/logs/\\d{4}-\\d{2}\\.log");
         assertThat(regex.matches(fs.getPath("/logs/2026-12.log"))).isTrue();
         assertThat(regex.matches(fs.getPath("/logs/abcd-ef.log"))).isFalse();

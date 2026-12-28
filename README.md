@@ -139,15 +139,15 @@ try (Operator op = Operator.of("memory", Map.of());
 opendal://[alias@]<service>[/path][?key=value&...]
 ```
 
-- **`<service>`**: OpenDAL service scheme (e.g. `s3`, `gcs`, `azblob`, `fs`, `memory`, `sftp`, `gcs_grpc`). Case-insensitive; normalized to lowercase. Ports (`host:port`) and `#fragments` are rejected; pass endpoints via query or `env` (`endpoint=...`).
+- **`<service>`**: OpenDAL service scheme (e.g. `s3`, `gcs`, `azblob`, `fs`, `memory`, `sftp`, `gcs_grpc`). Case-insensitive; normalized to lowercase. Ports (`host:port`) and `#fragments` are rejected; pass endpoints via query or `env` (`endpoint=...`). For object stores such as S3, the URI `/path` is always the path inside the configured bucket/root (`bucket=...` must be provided via query or `env`). On Windows, pass local `fs` roots via `env`; `OpenDALPath` always uses `/` as its separator.
 - **`alias@` (optional)**: Disambiguates multiple independent `FileSystem` instances that share the same service and URI query parameters (e.g. `opendal://primary@memory/` and `opendal://secondary@memory/`).
 - **Query + `env` merging**:
-  - URI query parameters supply base OpenDAL configuration properties (RFC 3986 percent-decoded in UTF-8; `+` is preserved literally).
-  - Entries in the `env` map passed to `FileSystems.newFileSystem(uri, env)` **override** matching query keys.
-  - Only the URI query parameters participate in `FileSystem` cache identity (canonicalized by sorted key) and `Path.toUri()`, so credentials supplied via `env` are never leaked into serialized `Path` URIs.
+  - URI query parameters supply base OpenDAL configuration properties (RFC 3986 percent-decoded in strict UTF-8; `+` is preserved literally; duplicate query keys are rejected).
+  - Entries in the `env` map passed to `FileSystems.newFileSystem(uri, env)` supply additional properties (such as credentials) without exposing them in `Path.toUri()`. Conflicting values for the same key between URI query and `env` throw `IllegalArgumentException` so `Path.toUri()` never contradicts the active backend target.
+  - When `OpenDALFileSystemProvider.ENV_OPERATOR` is passed, the URI's `<service>` must match the operator's scheme and no URI query parameters or extra `env` entries may be combined with it.
 - **Caching & closing**:
-  - `FileSystems.newFileSystem(uri, env)` requires an empty or `/` path and throws `FileSystemAlreadyExistsException` if an open instance already exists for that key.
-  - `FileSystems.getFileSystem(uri)` and `Path.of(uri)` look up an open instance and throw `FileSystemNotFoundException` if none is open.
+  - `FileSystems.newFileSystem(uri, env)` and `FileSystems.getFileSystem(uri)` require a root URI (empty or `/` path); `Path.of(uri)` accepts any file or directory path within an open `FileSystem`.
+  - `FileSystems.newFileSystem(uri, env)` throws `FileSystemAlreadyExistsException` if an open instance already exists for that key; `getFileSystem(uri)` and `Path.of(uri)` throw `FileSystemNotFoundException` if none is open.
   - `FileSystem.close()` is idempotent, removes the instance from the provider cache, closes all open streams, channels, and directory streams created from it, and disposes the underlying native `Operator`.
 
 ## Support Matrix
@@ -155,17 +155,17 @@ opendal://[alias@]<service>[/path][?key=value&...]
 | Capability / API | Status | Notes |
 | --- | --- | --- |
 | `Files.newInputStream`, `Files.readAllBytes`, `Files.readString` | Supported | Streaming reads via `OperatorInputStream`. |
-| `Files.newOutputStream`, `Files.write`, `Files.writeString` | Supported | Streaming writes via `OperatorOutputStream`. Supports `CREATE`, `CREATE_NEW`, `TRUNCATE_EXISTING`, `WRITE`; creating nested keys does not require pre-creating parent directories. Overwriting an existing file without `TRUNCATE_EXISTING` or `APPEND` throws `UnsupportedOperationException` to prevent silent data truncation. |
+| `Files.newOutputStream`, `Files.write`, `Files.writeString` | Supported | Streaming writes via `OperatorOutputStream`. Supports `CREATE`, `CREATE_NEW`, `TRUNCATE_EXISTING`, `WRITE`; creating nested keys does not require pre-creating parent directories. Overwriting an existing file without `TRUNCATE_EXISTING` or `APPEND` throws `UnsupportedOperationException` to prevent silent data truncation. `CREATE_NEW` uses conditional `ifNotExists` where supported by the backend (otherwise best-effort pre-check; some backends enforce `ifNotExists` on close). |
 | `StandardOpenOption.APPEND` | Backend-dependent | Supported when `Capability.writeCanAppend` is `true` (e.g. `fs`); throws `UnsupportedOperationException` otherwise (e.g. `memory`). |
-| `Files.newByteChannel` (read-only) | Supported | Random-access `SeekableByteChannel` backed by reusable `OperatorReader` (supports arbitrary seeks, including beyond EOF). |
+| `Files.newByteChannel` (read-only) | Supported | Random-access `SeekableByteChannel` backed by reusable `OperatorReader` (supports arbitrary seeks, including beyond EOF). Captures file size at open; does not pin an immutable snapshot if the underlying object is concurrently replaced. |
 | `Files.newByteChannel` (write-only) | Supported (sequential) | Streams sequentially; seeking to a different position or calling `truncate` throws `UnsupportedOperationException`. |
 | `Files.newByteChannel` (`READ` + `WRITE`/`APPEND`) | Unsupported | `READ` + `WRITE` throws `UnsupportedOperationException`; `READ` + `APPEND` throws `IllegalArgumentException` per JDK spec. |
 | `BasicFileAttributes` / `BasicFileAttributeView` / `OpenDALFileAttributes` | Supported (read-only) | Maps OpenDAL `Metadata` (exposing `etag`, `contentType`, `contentMd5`, `version`, `userMetadata` on `OpenDALFileAttributes`). `setTimes` with non-null times and `setAttribute` throw `UnsupportedOperationException`. |
-| `Files.newDirectoryStream`, `Files.list`, `Files.walk`, `Files.find` | Supported | Supports `DirectoryStream.Filter`. Currently backed by eager `Operator.list` behind an internal `OpenDALDirectoryLister` cursor boundary; planned to switch to streaming listing once [apache/opendal#10170](https://github.com/apache/opendal/issues/10170) lands. |
+| `Files.newDirectoryStream`, `Files.list`, `Files.walk`, `Files.find` | Supported | Supports `DirectoryStream.Filter`. Currently backed by eager `Operator.list` behind an internal `OpenDALDirectoryLister` cursor boundary (also used for non-empty directory checks during delete/move); planned to switch to streaming listing once [apache/opendal#10170](https://github.com/apache/opendal/issues/10170) lands. |
 | `Files.createDirectory`, `Files.createDirectories` | Supported | Requires parent directory to exist (enabling standard `Files.createDirectories` recursion). |
 | `Files.delete`, `Files.deleteIfExists` | Supported | Throws `NoSuchFileException` / returns `false` if missing; throws `DirectoryNotEmptyException` on non-empty directories. |
-| `Files.copy` | Supported | Uses server-side `Operator.copy` when same `FileSystem` and backend supports it; otherwise streams across backends. Supports `REPLACE_EXISTING` and best-effort `COPY_ATTRIBUTES`. |
-| `Files.move` | Supported | Uses `Operator.rename` for same-FS regular files when supported; falls back to copy+delete for non-rename backends, cross-FS moves, and directory trees. `ATOMIC_MOVE` throws `AtomicMoveNotSupportedException` unless moving a regular file on a rename-capable backend. |
+| `Files.copy` | Supported | Uses server-side `Operator.copy` when same `FileSystem` and backend supports it; otherwise streams across backends. Supports `REPLACE_EXISTING` and best-effort `COPY_ATTRIBUTES`. Cross-provider `Files.copy(localPath, openDalPath)` works without `COPY_ATTRIBUTES`. |
+| `Files.move` | Supported | Uses `Operator.rename` for same-FS regular files when supported; falls back to copy+delete for non-rename backends, cross-FS moves, and directory trees (deleting only copied files and empty directories). `ATOMIC_MOVE` always throws `AtomicMoveNotSupportedException` because OpenDAL `rename` does not guarantee POSIX atomicity across all backends. Note: JDK's cross-provider `Files.move(localPath, openDalPath)` invokes `BasicFileAttributeView.setTimes`, which fails while `setTimes` rejects timestamp updates; use `Files.copy` + `Files.delete` for local-to-OpenDAL moves. |
 | `Files.checkAccess`, `Files.isSameFile`, `FileStore`, `PathMatcher` | Supported | Supports `glob:` and `regex:` matchers. |
 | Symbolic links / hard links (`createSymbolicLink`, `createLink`, `readSymbolicLink`) | Unsupported | Throws `UnsupportedOperationException`. |
 | `FileChannel` (`FileLock`, `MappedByteBuffer`), `AsynchronousFileChannel` | Unsupported | Throws `UnsupportedOperationException`; use `Files.newByteChannel` instead. |
