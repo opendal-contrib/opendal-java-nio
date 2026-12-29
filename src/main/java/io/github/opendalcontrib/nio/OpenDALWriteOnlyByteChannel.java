@@ -28,7 +28,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * <p>Object storage writers do not support arbitrary in-place seeking or truncation; attempting
  * to seek to a different position or truncate throws {@link UnsupportedOperationException}.
  */
-final class OpenDALWriteOnlyByteChannel implements SeekableByteChannel {
+final class OpenDALWriteOnlyByteChannel implements SeekableByteChannel, OpenDALFileSystem.AbortableResource {
     private static final int DIRECT_BUFFER_CHUNK_BYTES = 64 * 1024;
 
     private final OpenDALFileSystem fileSystem;
@@ -136,6 +136,20 @@ final class OpenDALWriteOnlyByteChannel implements SeekableByteChannel {
         synchronized (lock) {
             try {
                 outputStream.close();
+            } finally {
+                fileSystem.unregisterResource(this);
+            }
+        }
+    }
+
+    @Override
+    public void abortOnShutdown() throws IOException {
+        if (!open.compareAndSet(true, false)) {
+            return;
+        }
+        synchronized (lock) {
+            try {
+                outputStream.abortOnShutdown();
             } finally {
                 fileSystem.unregisterResource(this);
             }

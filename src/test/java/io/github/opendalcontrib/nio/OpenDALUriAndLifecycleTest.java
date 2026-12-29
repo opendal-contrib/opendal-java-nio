@@ -330,4 +330,48 @@ class OpenDALUriAndLifecycleTest {
         assertThat(OpenDALDirectoryStream.extractDirectChildName("other/x", "a/"))
                 .isNull();
     }
+
+    @Test
+    void fileSystemCloseAbortsUncommittedWritersInsteadOfCommittingPartialObjects(@TempDir Path tempDir)
+            throws IOException {
+        // On memory backend (supports abort), unclosed OutputStream & SeekableByteChannel must NOT commit
+        URI memUri = URI.create("opendal://abort-" + UUID.randomUUID() + "@memory/");
+        try (Operator op = Operator.of("memory", Map.of())) {
+            java.io.OutputStream unclosedOut;
+            SeekableByteChannel unclosedCh;
+            try (FileSystem fs =
+                    FileSystems.newFileSystem(memUri, Map.of(OpenDALFileSystemProvider.ENV_OPERATOR, op))) {
+                unclosedOut = Files.newOutputStream(fs.getPath("/partial-stream.txt"));
+                unclosedOut.write("partial-1".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                unclosedOut.flush();
+
+                unclosedCh = Files.newByteChannel(
+                        fs.getPath("/partial-ch.txt"),
+                        java.util.Set.of(
+                                StandardOpenOption.CREATE,
+                                StandardOpenOption.TRUNCATE_EXISTING,
+                                StandardOpenOption.WRITE));
+                unclosedCh.write(
+                        java.nio.ByteBuffer.wrap("partial-2".getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+                // Neither unclosedOut nor unclosedCh is closed before fs.close()
+            }
+            assertThat(unclosedCh.isOpen()).isFalse();
+            assertThatThrownBy(() -> unclosedOut.write(1)).isInstanceOf(IOException.class);
+            assertThatThrownBy(() -> op.stat("partial-stream.txt"))
+                    .isInstanceOf(org.apache.opendal.OpenDALException.class);
+            assertThatThrownBy(() -> op.stat("partial-ch.txt")).isInstanceOf(org.apache.opendal.OpenDALException.class);
+        }
+
+        // On fs backend without atomic_write_dir (abort returns Unsupported), FileSystem.close() still succeeds cleanly
+        URI fsUri = URI.create("opendal://abort-fs-" + UUID.randomUUID() + "@fs/");
+        SeekableByteChannel unclosedFsCh;
+        try (FileSystem fs = FileSystems.newFileSystem(fsUri, Map.of("root", tempDir.toString()))) {
+            unclosedFsCh = Files.newByteChannel(
+                    fs.getPath("/unclosed.txt"),
+                    java.util.Set.of(
+                            StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE));
+            unclosedFsCh.write(java.nio.ByteBuffer.wrap("partial".getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        }
+        assertThat(unclosedFsCh.isOpen()).isFalse();
+    }
 }

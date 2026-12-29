@@ -25,7 +25,7 @@ import org.apache.opendal.OperatorOutputStream;
  * {@link OpenDALException} to standard {@link IOException} types and participates in
  * {@link OpenDALFileSystem} lifecycle tracking.
  */
-final class OpenDALOutputStream extends OutputStream {
+final class OpenDALOutputStream extends OutputStream implements OpenDALFileSystem.AbortableResource {
     private final OpenDALFileSystem fileSystem;
     private final OperatorOutputStream delegate;
     private final String path;
@@ -106,6 +106,29 @@ final class OpenDALOutputStream extends OutputStream {
             throw OpenDALExceptionMapper.map(ex, path, null, createNew);
         } catch (IllegalStateException ex) {
             throw new IOException("Failed to close output stream", ex);
+        } finally {
+            if (registeredWithFileSystem) {
+                fileSystem.unregisterResource(this);
+            }
+        }
+    }
+
+    @Override
+    public synchronized void abortOnShutdown() throws IOException {
+        if (closed) {
+            return;
+        }
+        closed = true;
+        try {
+            delegate.abort();
+        } catch (OpenDALException ex) {
+            // Backends such as fs without atomic_write_dir report Unsupported on abort while
+            // still disposing the native handle; do not fail FileSystem teardown on that.
+            if (ex.getCode() != OpenDALException.Code.Unsupported) {
+                throw OpenDALExceptionMapper.map(ex, path, null, createNew);
+            }
+        } catch (IllegalStateException ignored) {
+            // Already disposed.
         } finally {
             if (registeredWithFileSystem) {
                 fileSystem.unregisterResource(this);

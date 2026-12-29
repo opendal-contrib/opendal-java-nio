@@ -348,7 +348,7 @@ public final class OpenDALFileSystemProvider extends FileSystemProvider {
             return new OpenDALWriteOnlyByteChannel(fs, opened.stream(), opened.initialPosition());
         } catch (Throwable t) {
             try {
-                opened.stream().close();
+                opened.stream().abortOnShutdown();
             } catch (Throwable suppressed) {
                 t.addSuppressed(suppressed);
             }

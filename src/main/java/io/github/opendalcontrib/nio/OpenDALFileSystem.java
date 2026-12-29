@@ -99,16 +99,32 @@ public final class OpenDALFileSystem extends FileSystem {
         }
     }
 
+    /**
+     * Marker for write-side resources that should abort uncommitted uploads instead of committing
+     * partial data when torn down by {@link OpenDALFileSystem#close()}.
+     */
+    interface AbortableResource extends java.io.Closeable {
+        void abortOnShutdown() throws IOException;
+    }
+
     void registerResource(AutoCloseable resource) {
         openResources.add(resource);
         if (closed.get()) {
             openResources.remove(resource);
             try {
-                resource.close();
+                closeForShutdown(resource);
             } catch (Exception ignored) {
                 // Best-effort cleanup; ClosedFileSystemException takes precedence.
             }
             throw new ClosedFileSystemException();
+        }
+    }
+
+    private static void closeForShutdown(AutoCloseable resource) throws Exception {
+        if (resource instanceof AbortableResource abortable) {
+            abortable.abortOnShutdown();
+        } else {
+            resource.close();
         }
     }
 
@@ -152,7 +168,7 @@ public final class OpenDALFileSystem extends FileSystem {
             openResources.clear();
             for (AutoCloseable resource : snapshot) {
                 try {
-                    resource.close();
+                    closeForShutdown(resource);
                 } catch (IOException ex) {
                     if (failure == null) {
                         failure = ex;
