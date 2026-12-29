@@ -315,8 +315,12 @@ abstract class AbstractOpenDALBackendTest {
         assertThat(view).isNotNull();
         assertThat(view.name()).isEqualTo("basic");
         view.setTimes(null, null, null);
-        assertThatThrownBy(() -> view.setTimes(FileTime.from(Instant.now()), null, null))
-                .isInstanceOf(UnsupportedOperationException.class);
+        // Best-effort no-op on existing path; throws NoSuchFileException on missing path
+        view.setTimes(FileTime.from(Instant.now()), null, null);
+        BasicFileAttributeView missingView =
+                Files.getFileAttributeView(fs.getPath("/no-such-meta.txt"), BasicFileAttributeView.class);
+        assertThatThrownBy(() -> missingView.setTimes(FileTime.from(Instant.now()), null, null))
+                .isInstanceOf(NoSuchFileException.class);
 
         assertThat(Files.getFileAttributeView(file, PosixFileAttributeView.class))
                 .isNull();
@@ -588,16 +592,28 @@ abstract class AbstractOpenDALBackendTest {
         Path localSrc = localTemp.resolve("upload.txt");
         Files.writeString(localSrc, "from-local-disk");
 
-        // Local -> OpenDAL copy (without COPY_ATTRIBUTES) and OpenDAL -> Local move
+        // Local -> OpenDAL copy (with COPY_ATTRIBUTES) and bidirectional cross-provider move
         Path remote = fs.getPath("/interop/upload.txt");
         Files.createDirectories(remote.getParent());
-        Files.copy(localSrc, remote);
+        Files.copy(localSrc, remote, StandardCopyOption.COPY_ATTRIBUTES);
         assertThat(Files.readString(remote)).isEqualTo("from-local-disk");
 
         Path localBack = localTemp.resolve("downloaded.txt");
         Files.move(remote, localBack);
         assertThat(Files.exists(remote)).isFalse();
         assertThat(Files.readString(localBack)).isEqualTo("from-local-disk");
+
+        // Local -> OpenDAL move (new target and REPLACE_EXISTING via JDK CopyMoveHelper)
+        Path movedRemote = fs.getPath("/interop/moved-from-local.txt");
+        Files.move(localBack, movedRemote);
+        assertThat(Files.exists(localBack)).isFalse();
+        assertThat(Files.readString(movedRemote)).isEqualTo("from-local-disk");
+
+        Path localUpdated = localTemp.resolve("updated.txt");
+        Files.writeString(localUpdated, "replaced-from-local");
+        Files.move(localUpdated, movedRemote, StandardCopyOption.REPLACE_EXISTING);
+        assertThat(Files.exists(localUpdated)).isFalse();
+        assertThat(Files.readString(movedRemote)).isEqualTo("replaced-from-local");
 
         // Files.createTempFile and Files.createTempDirectory work on OpenDALFileSystem
         Path tempDir = Files.createTempDirectory(fs.getPath("/interop"), "tmp-dir-");

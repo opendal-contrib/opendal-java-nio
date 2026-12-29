@@ -41,12 +41,18 @@ public final class OpenDALFileAttributeView implements BasicFileAttributeView {
         return path.getFileSystem().provider().statExisting(path);
     }
 
+    /**
+     * Best-effort no-op because OpenDAL backends do not expose a portable API to mutate object
+     * timestamps. Verifies the file system is open and the target path exists (when any timestamp
+     * is non-null) so cross-provider {@link java.nio.file.Files#move} and
+     * {@link java.nio.file.Files#copy} with {@code COPY_ATTRIBUTES} succeed without losing data.
+     */
     @Override
     public void setTimes(FileTime lastModifiedTime, FileTime lastAccessTime, FileTime creationTime) throws IOException {
         path.getFileSystem().ensureOpen();
         if (lastModifiedTime == null && lastAccessTime == null && creationTime == null) {
             return;
         }
-        throw new UnsupportedOperationException("Setting file timestamps is not supported by OpenDAL");
+        path.getFileSystem().provider().statExisting(path);
     }
 }
