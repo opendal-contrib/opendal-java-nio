@@ -70,7 +70,7 @@ On musl-based Linux distributions (such as Alpine), use `linux-x86_64-musl` or `
 
 ## Quick Start
 
-### In-memory backend
+Because `OpenDALFileSystemProvider` is auto-discovered by `ServiceLoader`, you interact with it directly through standard `java.nio.file` APIs:
 
 ```java
 import java.net.URI;
@@ -88,7 +88,13 @@ try (FileSystem fs = FileSystems.newFileSystem(uri, Map.of())) {
 }
 ```
 
-### S3 (keeping credentials out of URIs)
+## Common Usage
+
+### Connecting to Storage Services
+
+Every OpenDAL service works with the same URI pattern (`opendal://<service>?...`), passing OpenDAL's service configuration keys via URI query parameters and/or the `env` map (see [OpenDAL Services](https://opendal.apache.org/services) for all service keys). Pass credentials in `env` so secrets never appear in `Path.toUri()`.
+
+#### Amazon S3 (or S3-compatible services such as MinIO / R2)
 
 ```java
 URI uri = URI.create("opendal://s3?bucket=my-bucket&region=us-east-1");
@@ -96,29 +102,38 @@ Map<String, Object> env = Map.of(
         "access_key_id", System.getenv("AWS_ACCESS_KEY_ID"),
         "secret_access_key", System.getenv("AWS_SECRET_ACCESS_KEY"));
 
+// For MinIO / R2 / custom endpoints, also add "endpoint" to env or query
 try (FileSystem fs = FileSystems.newFileSystem(uri, env)) {
-    Path data = fs.getPath("/warehouse/part-000.parquet");
-    try (var channel = Files.newByteChannel(data)) {
-        // Random-access reads via SeekableByteChannel
-        channel.position(Math.max(0, channel.size() - 8));
-        // ...
-    }
+    Path file = fs.getPath("/data/hello.txt");
+    Files.writeString(file, "stored in S3");
 }
 ```
 
-### Local filesystem (`fs`) backend
+#### Local filesystem (`fs`)
 
 ```java
-URI uri = URI.create("opendal://fs?root=/tmp/opendal-demo");
-try (FileSystem fs = FileSystems.newFileSystem(uri, Map.of())) {
+// Pass "root" via env (recommended on Windows or when paths contain special characters)
+try (FileSystem fs = FileSystems.newFileSystem(
+        URI.create("opendal://fs/"),
+        Map.of("root", "/tmp/opendal-demo"))) {
     Files.createDirectories(fs.getPath("/a/b"));
     Files.writeString(fs.getPath("/a/b/note.txt"), "stored via opendal fs");
 }
 ```
 
-### Wrapping a pre-configured `Operator`
+#### Multiple independent instances with `alias@`
 
-If you already built an `Operator` with custom OpenDAL layers (such as `RetryLayer`, `TimeoutLayer`, or `LoggingLayer`), pass it via `OpenDALFileSystemProvider.ENV_OPERATOR`. The provider duplicates the native handle (`Operator#duplicate()`) so closing the `FileSystem` does not dispose your original `Operator`:
+```java
+try (FileSystem primary = FileSystems.newFileSystem(URI.create("opendal://primary@memory/"), Map.of());
+     FileSystem backup = FileSystems.newFileSystem(URI.create("opendal://backup@memory/"), Map.of())) {
+    Files.writeString(primary.getPath("/item.txt"), "hello");
+    Files.copy(primary.getPath("/item.txt"), backup.getPath("/item.txt"));
+}
+```
+
+#### Wrapping a pre-configured `Operator` (custom layers)
+
+If you already built an `Operator` with OpenDAL layers (such as `RetryLayer`, `TimeoutLayer`, or `LoggingLayer`), pass it via `OpenDALFileSystemProvider.ENV_OPERATOR`. The provider duplicates the native handle (`Operator#duplicate()`) so closing the `FileSystem` does not dispose your original `Operator`:
 
 ```java
 import io.github.opendalcontrib.nio.OpenDALFileSystemProvider;
@@ -130,6 +145,106 @@ try (Operator op = Operator.of("memory", Map.of());
              Map.of(OpenDALFileSystemProvider.ENV_OPERATOR, op))) {
     Files.writeString(fs.getPath("/hello.txt"), "layered");
 }
+```
+
+### Resolving Paths by URI
+
+Once a `FileSystem` is open, any part of your application can look it up with `FileSystems.getFileSystem(uri)` or resolve a `Path` directly with `Path.of(uri)`:
+
+```java
+URI fsUri = URI.create("opendal://s3?bucket=my-bucket&region=us-east-1");
+try (FileSystem fs = FileSystems.newFileSystem(fsUri, env)) {
+    // Resolve a file path from its full URI (matches the open FileSystem's key)
+    Path p = Path.of(URI.create("opendal://s3/warehouse/table.parquet?bucket=my-bucket&region=us-east-1"));
+    byte[] data = Files.readAllBytes(p);
+}
+```
+
+### Streaming Reads and Writes
+
+```java
+// Streaming write (default: CREATE + TRUNCATE_EXISTING + WRITE)
+try (OutputStream out = Files.newOutputStream(fs.getPath("/exports/report.csv"))) {
+    out.write("id,value\n1,42\n".getBytes(StandardCharsets.UTF_8));
+}
+
+// Streaming read
+try (InputStream in = Files.newInputStream(fs.getPath("/exports/report.csv"))) {
+    in.transferTo(System.out);
+}
+```
+
+### Random-Access Reads (`SeekableByteChannel` & ZIP Archives)
+
+Read-only `Files.newByteChannel(path)` returns a random-access `SeekableByteChannel` backed by OpenDAL's reusable `OperatorReader`, enabling footer/index reads without downloading the whole object:
+
+```java
+Path parquet = fs.getPath("/warehouse/part-000.parquet");
+try (SeekableByteChannel ch = Files.newByteChannel(parquet, StandardOpenOption.READ)) {
+    // Read the last 8 bytes (e.g., Parquet footer length + magic)
+    ch.position(Math.max(0, ch.size() - 8));
+    ByteBuffer tail = ByteBuffer.allocate(8);
+    while (tail.hasRemaining() && ch.read(tail) > 0) {
+        // fill buffer
+    }
+    tail.flip();
+}
+```
+
+Standard JDK libraries built on `SeekableByteChannel` work directly on OpenDAL paths — for example, opening a `.zip` stored in object storage with JDK's built-in ZIP filesystem:
+
+```java
+Path remoteZip = fs.getPath("/archives/dataset.zip");
+try (FileSystem zipFs = FileSystems.newFileSystem(remoteZip, (ClassLoader) null)) {
+    String manifest = Files.readString(zipFs.getPath("/manifest.json"));
+}
+```
+
+### Listing, Walking, and Glob Matching
+
+```java
+// Direct children with a filter
+try (DirectoryStream<Path> stream = Files.newDirectoryStream(
+        fs.getPath("/warehouse"), p -> p.getFileName().toString().endsWith(".parquet"))) {
+    for (Path entry : stream) {
+        System.out.println(entry);
+    }
+}
+
+// Recursive walk + glob PathMatcher
+PathMatcher matcher = fs.getPathMatcher("glob:/warehouse/**/*.parquet");
+try (Stream<Path> paths = Files.walk(fs.getPath("/warehouse"))) {
+    paths.filter(Files::isRegularFile)
+            .filter(matcher::matches)
+            .forEach(System.out::println);
+}
+```
+
+### Copying and Moving Across Local Disk and OpenDAL
+
+```java
+// Upload or move from the default local filesystem to OpenDAL
+Path localFile = Path.of("/tmp/export.parquet");
+Path remoteFile = fs.getPath("/warehouse/export.parquet");
+Files.createDirectories(remoteFile.getParent());
+Files.copy(localFile, remoteFile, StandardCopyOption.REPLACE_EXISTING);
+
+// Move back from OpenDAL to local disk (or vice versa)
+Files.move(remoteFile, Path.of("/tmp/downloaded.parquet"), StandardCopyOption.REPLACE_EXISTING);
+```
+
+### Reading OpenDAL Metadata (`OpenDALFileAttributes`)
+
+In addition to standard `BasicFileAttributes`, you can request `OpenDALFileAttributes` to inspect object-storage metadata such as ETag, MIME content type, MD5, version, and user metadata:
+
+```java
+import io.github.opendalcontrib.nio.OpenDALFileAttributes;
+
+OpenDALFileAttributes attrs = Files.readAttributes(file, OpenDALFileAttributes.class);
+long size = attrs.size();
+String etag = attrs.etag();
+String contentType = attrs.contentType();
+Map<String, String> userMeta = attrs.userMetadata();
 ```
 
 ## URI Format & Lifecycle
@@ -147,7 +262,7 @@ opendal://[alias@]<service>[/path][?key=value&...]
 - **Caching & closing**:
   - `FileSystems.newFileSystem(uri, env)` and `FileSystems.getFileSystem(uri)` require a root URI (empty or `/` path); `Path.of(uri)` accepts any file or directory path within an open `FileSystem`.
   - `FileSystems.newFileSystem(uri, env)` throws `FileSystemAlreadyExistsException` if an open instance already exists for that key; `getFileSystem(uri)` and `Path.of(uri)` throw `FileSystemNotFoundException` if none is open.
-  - `FileSystem.close()` is idempotent, removes the instance from the provider cache, closes all open streams, channels, and directory streams created from it, and disposes the underlying native `Operator`.
+  - `FileSystem.close()` is idempotent, removes the instance from the provider cache, closes open readers/directory streams, **aborts** any uncommitted open write streams/channels (instead of committing partial objects), and disposes the underlying native `Operator`.
 
 ## Support Matrix
 
