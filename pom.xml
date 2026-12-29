@@ -6,7 +6,7 @@
 
     <groupId>io.github.opendal-contrib</groupId>
     <artifactId>opendal-java-nio</artifactId>
-    <version>0.1.0-SNAPSHOT</version>
+    <version>0.1.0</version>
     <packaging>jar</packaging>
 
     <name>OpenDAL Java NIO.2 FileSystemProvider</name>
@@ -36,7 +36,7 @@
     </scm>
 
     <properties>
-        <project.build.outputTimestamp>2026-12-28T00:00:00Z</project.build.outputTimestamp>
+        <project.build.outputTimestamp>2026-12-29T07:25:00Z</project.build.outputTimestamp>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
         <maven.compiler.release>17</maven.compiler.release>

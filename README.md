@@ -1,5 +1,6 @@
 # opendal-java-nio
 
+[![Maven Central](https://img.shields.io/maven-central/v/io.github.opendal-contrib/opendal-java-nio.svg)](https://central.sonatype.com/artifact/io.github.opendal-contrib/opendal-java-nio)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
 JDK NIO.2 `FileSystemProvider` for [Apache OpenDAL™](https://opendal.apache.org/) (community-supported).
@@ -19,9 +20,7 @@ JDK NIO.2 `FileSystemProvider` for [Apache OpenDAL™](https://opendal.apache.or
 
 ## Installation
 
-Planned Maven coordinates: `io.github.opendal-contrib:opendal-java-nio` (currently `0.1.0-SNAPSHOT`; not yet published to Maven Central).
-
-`opendal-java-nio` depends only on the platform-independent `org.apache.opendal:opendal` API JAR. Add the matching OpenDAL native classifier for your target platform(s):
+`opendal-java-nio` is published to Maven Central under `io.github.opendal-contrib:opendal-java-nio`. It depends only on the platform-independent `org.apache.opendal:opendal` API JAR — add the matching OpenDAL native classifier for your target platform(s):
 
 ### Maven (recommended: platform-specific native JAR)
 
@@ -40,7 +39,7 @@ Planned Maven coordinates: `io.github.opendal-contrib:opendal-java-nio` (current
   <dependency>
     <groupId>io.github.opendal-contrib</groupId>
     <artifactId>opendal-java-nio</artifactId>
-    <version>0.1.0-SNAPSHOT</version>
+    <version>0.1.0</version>
   </dependency>
 
   <!-- Native JNI library for the current OS/architecture -->
@@ -62,7 +61,7 @@ plugins {
 }
 
 dependencies {
-    implementation "io.github.opendal-contrib:opendal-java-nio:0.1.0-SNAPSHOT"
+    implementation "io.github.opendal-contrib:opendal-java-nio:0.1.0"
     runtimeOnly "org.apache.opendal:opendal:0.51.0:${osdetector.classifier}"
 }
 ```
