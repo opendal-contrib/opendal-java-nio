@@ -1,0 +1,24 @@
+opendal-java-nio
+Copyright 2026 opendal-contrib authors
+
+This repository is an independent community project developed, released,
+and maintained by the opendal-contrib community outside the Apache Software
+Foundation (ASF). It is not an ASF release and is not maintained, endorsed,
+or supported by the Apache OpenDAL PMC or the ASF.
+
+The implementation in this repository was developed independently in the
+opendal-contrib organization and does not include source code copied from
+Apache OpenDAL. It uses the Apache OpenDAL Java binding as an external
+Maven dependency.
+
+The following Apache OpenDAL attribution is retained from the upstream
+Apache OpenDAL NOTICE file. It applies to Apache OpenDAL, not to this
+independent repository:
+Apache OpenDAL
+Copyright 2023-2026 The Apache Software Foundation
+
+This product includes software developed at
+The Apache Software Foundation (http://www.apache.org/).
+
+Apache OpenDAL, OpenDAL, and Apache are trademarks or registered trademarks
+of The Apache Software Foundation.
