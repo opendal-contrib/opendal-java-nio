@@ -5,7 +5,7 @@
 
 JDK NIO.2 `FileSystemProvider` for [Apache OpenDAL™](https://opendal.apache.org/) (community-supported).
 
-> **Note:** This project is maintained by members of the Apache OpenDAL™ community as a community-supported integration under `opendal-contrib`. It is developed and released independently outside the Apache Software Foundation (ASF) release process. Apache OpenDAL, OpenDAL, and Apache are either registered trademarks or trademarks of the Apache Software Foundation.
+> **Note:** This project is an independent community project developed, released, and maintained by the `opendal-contrib` community outside the Apache Software Foundation (ASF). It is not an Apache Software Foundation release, and it does not include source code from Apache OpenDAL; it integrates with Apache OpenDAL as an external dependency. The Apache OpenDAL PMC does not maintain, audit, endorse, provide user support, or handle security/CVE reports for this project. Apache, Apache OpenDAL, and OpenDAL are trademarks or registered trademarks of The Apache Software Foundation.
 
 ## Overview
 
@@ -18,9 +18,14 @@ JDK NIO.2 `FileSystemProvider` for [Apache OpenDAL™](https://opendal.apache.or
 - **Standard NIO exception mapping**: translates `OpenDALException.Code` into `NoSuchFileException`, `FileAlreadyExistsException`, `AccessDeniedException`, `DirectoryNotEmptyException`, `NotDirectoryException`, and `IOException`.
 - **Auto-discovered via `ServiceLoader`**: registered under the `opendal` URI scheme via `META-INF/services/java.nio.file.spi.FileSystemProvider`.
 
+## Requirements
+
+- **Java 17+** (CI verifies JDK 17 on Ubuntu and macOS, and JDK 21 on Ubuntu)
+- **Apache OpenDAL Java Binding [`0.51.0`](https://central.sonatype.com/artifact/org.apache.opendal/opendal/0.51.0)** ([API docs](https://opendal.apache.org/docs/java/); the `org.apache.opendal:opendal` artifact published on Maven Central; add the matching native classifier at runtime)
+
 ## Installation
 
-`opendal-java-nio` is published to Maven Central under `io.github.opendal-contrib:opendal-java-nio`. It depends only on the platform-independent `org.apache.opendal:opendal` API JAR — add the matching OpenDAL native classifier for your target platform(s):
+`opendal-java-nio` is published to [Maven Central](https://central.sonatype.com/artifact/io.github.opendal-contrib/opendal-java-nio) under `io.github.opendal-contrib:opendal-java-nio`. It depends only on the platform-independent `org.apache.opendal:opendal` API JAR — add the matching OpenDAL native classifier for your target platform(s):
 
 ### Maven (recommended: platform-specific native JAR)
 
@@ -325,4 +330,4 @@ To override the detected OpenDAL native classifier (for example on musl Linux):
 
 ## License
 
-Licensed under the [Apache License, Version 2.0](LICENSE).
+Licensed under the [Apache License, Version 2.0](LICENSE). See [NOTICE](NOTICE) for attribution and independent community maintenance information.

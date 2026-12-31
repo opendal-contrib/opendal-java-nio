@@ -37,3 +37,17 @@ jobs:
 
       - name: Format check, test, package, and Javadoc
         run: ./mvnw -B spotless:check verify javadoc:javadoc
+
+      - name: Verify license and notice in distribution JARs
+        run: |
+          set -euo pipefail
+          ./mvnw -B -Prelease -DskipTests package
+          main_jar=$(find target -maxdepth 1 -type f -name 'opendal-java-nio-*.jar' ! -name '*-sources.jar' ! -name '*-javadoc.jar')
+          sources_jar=$(find target -maxdepth 1 -type f -name 'opendal-java-nio-*-sources.jar')
+          javadoc_jar=$(find target -maxdepth 1 -type f -name 'opendal-java-nio-*-javadoc.jar')
+          test -n "${main_jar}" && test -n "${sources_jar}" && test -n "${javadoc_jar}"
+          for jar in "${main_jar}" "${sources_jar}" "${javadoc_jar}"; do
+            for file in LICENSE NOTICE; do
+              diff -u "${file}" <(unzip -p "${jar}" "META-INF/${file}")
+            done
+          done
